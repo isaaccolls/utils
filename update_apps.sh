@@ -12,7 +12,9 @@ echo "updated package lists successfully! ✅"
 apt-get full-upgrade -y
 echo "upgraded all packages successfully! ✅"
 apt-get clean
-apt-get autoremove
-apt-get autoclean
+echo "cleaned up unnecessary packages! 🧹"
+apt-get autoremove -y
+echo "removed unnecessary packages! 🧹"
+apt-get autoclean -y
 echo "cleaned up unnecessary packages! 🧹"
 echo "all apps are up to date! 🎉"
