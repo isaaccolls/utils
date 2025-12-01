@@ -8,13 +8,18 @@ fi
 
 echo "start updating apps 🚀"
 apt-get update
+date
 echo "updated package lists successfully! ✅"
 apt-get full-upgrade -y
+date
 echo "upgraded all packages successfully! ✅"
 apt-get clean
+date
 echo "cleaned up unnecessary packages! 🧹"
 apt-get autoremove -y
+date
 echo "removed unnecessary packages! 🧹"
 apt-get autoclean -y
+date
 echo "cleaned up unnecessary packages! 🧹"
 echo "all apps are up to date! 🎉"
