@@ -50,72 +50,39 @@ total_files=0
 processed_files=0
 failed_files=0
 
-# Función para obtener fecha de captura
-get_capture_date() {
+# Función para obtener fecha de captura.
+# Prueba los campos de fecha en orden de prioridad según el tipo de archivo y
+# devuelve "yyyymmdd|fecha legible|campo usado" del primero con una fecha válida.
+# Si ningún campo sirve, no devuelve nada.
+get_capture_info() {
     local file="$1"
-    local date_str=""
-    
-    # Intentar extraer diferentes campos de fecha según el tipo de archivo
-    case "${file,,}" in
-        *.jpg|*.jpeg|*.png|*.tiff|*.tif)
-            # Para imágenes, intentar DateTimeOriginal primero, luego CreateDate
-            date_str=$(exiftool -DateTimeOriginal -d "%Y%m%d" -S -s "$file" 2>/dev/null)
-            if [ -z "$date_str" ]; then
-                date_str=$(exiftool -CreateDate -d "%Y%m%d" -S -s "$file" 2>/dev/null)
-            fi
-            ;;
-        *.heic)
-            # Para HEIC, intentar DateTimeOriginal o CreationDate
-            date_str=$(exiftool -DateTimeOriginal -d "%Y%m%d" -S -s "$file" 2>/dev/null)
-            if [ -z "$date_str" ]; then
-                date_str=$(exiftool -CreationDate -d "%Y%m%d" -S -s "$file" 2>/dev/null)
-            fi
-            ;;
-        *.mov|*.mp4|*.avi|*.mkv)
-            # Para videos, intentar CreationDate o MediaCreateDate
-            date_str=$(exiftool -CreationDate -d "%Y%m%d" -S -s "$file" 2>/dev/null)
-            if [ -z "$date_str" ]; then
-                date_str=$(exiftool -MediaCreateDate -d "%Y%m%d" -S -s "$file" 2>/dev/null)
-            fi
-            if [ -z "$date_str" ]; then
-                date_str=$(exiftool -CreateDate -d "%Y%m%d" -S -s "$file" 2>/dev/null)
-            fi
-            ;;
-    esac
-    
-    echo "$date_str"
-}
+    local tags=()
 
-# Función para mostrar fecha de captura legible
-get_readable_date() {
-    local file="$1"
-    local date_str=""
-    
     case "${file,,}" in
         *.jpg|*.jpeg|*.png|*.tiff|*.tif)
-            date_str=$(exiftool -DateTimeOriginal -S -s "$file" 2>/dev/null)
-            if [ -z "$date_str" ]; then
-                date_str=$(exiftool -CreateDate -S -s "$file" 2>/dev/null)
-            fi
+            tags=(DateTimeOriginal CreateDate)
             ;;
         *.heic)
-            date_str=$(exiftool -DateTimeOriginal -S -s "$file" 2>/dev/null)
-            if [ -z "$date_str" ]; then
-                date_str=$(exiftool -CreationDate -S -s "$file" 2>/dev/null)
-            fi
+            tags=(DateTimeOriginal CreationDate)
             ;;
-        *.mov|*.mp4|*.avi|*.mkv)
-            date_str=$(exiftool -CreationDate -S -s "$file" 2>/dev/null)
-            if [ -z "$date_str" ]; then
-                date_str=$(exiftool -MediaCreateDate -S -s "$file" 2>/dev/null)
-            fi
-            if [ -z "$date_str" ]; then
-                date_str=$(exiftool -CreateDate -S -s "$file" 2>/dev/null)
-            fi
+        *.mov|*.mp4|*.m4v|*.3gp|*.avi|*.mkv|*.webm|*.wmv|*.mpg)
+            tags=(CreationDate MediaCreateDate CreateDate TrackCreateDate DateTimeOriginal)
             ;;
     esac
-    
-    echo "$date_str"
+
+    local tag value
+    for tag in "${tags[@]}"; do
+        # QuickTimeUTC: las fechas QuickTime (MOV/MP4/3GP) se guardan en UTC;
+        # esto las convierte a hora local para no caer en el día equivocado
+        value=$(exiftool -api QuickTimeUTC -s3 -"$tag" "$file" 2>/dev/null | head -n 1)
+        # Descartar valores vacíos y fechas nulas: "0000:00:00 00:00:00" y sus
+        # equivalentes ya convertidos (época QuickTime 1904, época Unix 1970)
+        if [[ "$value" =~ ^([0-9]{4}):(0[1-9]|1[0-2]):(0[1-9]|[12][0-9]|3[01]) ]] \
+            && (( 10#${BASH_REMATCH[1]} > 1970 )); then
+            echo "${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}|$value|$tag"
+            return
+        fi
+    done
 }
 
 # Procesar cada archivo en el directorio fuente
@@ -126,12 +93,12 @@ while IFS= read -r -d '' file; do
     echo -e "\n${YELLOW}📷 Procesando: $filename${NC}"
     
     # Obtener fecha de captura
-    capture_date=$(get_capture_date "$file")
-    readable_date=$(get_readable_date "$file")
-    
-    if [ -n "$capture_date" ] && [ "$capture_date" != "" ]; then
-        echo -e "   ${GREEN}📅 Created On: $readable_date${NC}"
-        
+    capture_info=$(get_capture_info "$file")
+
+    if [ -n "$capture_info" ]; then
+        IFS='|' read -r capture_date readable_date date_tag <<< "$capture_info"
+        echo -e "   ${GREEN}📅 Created On: $readable_date ($date_tag)${NC}"
+
         # Crear directorio destino basado en la fecha
         date_dir="$DEST_DIR/$capture_date"
         mkdir -p "$date_dir"
@@ -154,7 +121,11 @@ while IFS= read -r -d '' file; do
         fi
         failed_files=$((failed_files + 1))
     fi
-done < <(find "$SOURCE_DIR" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.heic" -o -iname "*.mov" -o -iname "*.mp4" -o -iname "*.avi" -o -iname "*.tiff" -o -iname "*.tif" \) -print0)
+done < <(find "$SOURCE_DIR" -type f \( \
+    -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.heic" -o -iname "*.tiff" -o -iname "*.tif" \
+    -o -iname "*.mov" -o -iname "*.mp4" -o -iname "*.m4v" -o -iname "*.3gp" -o -iname "*.avi" \
+    -o -iname "*.mkv" -o -iname "*.webm" -o -iname "*.wmv" -o -iname "*.mpg" \
+    \) -print0)
 
 echo -e "\n=================================================="
 echo -e "${BLUE}📊 Resumen de procesamiento:${NC}"
