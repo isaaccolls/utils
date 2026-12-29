@@ -45,10 +45,30 @@ echo -e "${BLUE}📁 Procesando archivos desde: $SOURCE_DIR${NC}"
 echo -e "${BLUE}📁 Destino: $DEST_DIR${NC}"
 echo "=================================================="
 
-# Contadores
-total_files=0
-processed_files=0
+# Contadores. Cada foto o vídeo del origen cae en una sola de estas categorías:
+# copied + renamed + identical + undated + failed = source_images + source_videos
+source_images=0
+source_videos=0
+copied_files=0
+renamed_files=0
+identical_files=0
+undated_files=0
 failed_files=0
+# Archivos del origen que no se copian por su extensión, agrupados por extensión
+unsupported_files=0
+declare -A unsupported_exts=()
+
+# Clasifica un archivo por su extensión: image | video | other
+media_type() {
+    case "${1,,}" in
+        *.jpg|*.jpeg|*.png|*.heic|*.tiff|*.tif)
+            echo "image" ;;
+        *.mov|*.mp4|*.m4v|*.3gp|*.avi|*.mkv|*.webm|*.wmv|*.mpg)
+            echo "video" ;;
+        *)
+            echo "other" ;;
+    esac
+}
 
 # Función para obtener fecha de captura.
 # Prueba los campos de fecha en orden de prioridad según el tipo de archivo y
@@ -109,7 +129,11 @@ copy_unique() {
         COPY_STATUS="renamed"
     done
 
-    cp "$file" "$COPY_DEST"
+    # Si la copia falla, no dejar un archivo a medias en el destino
+    if ! cp "$file" "$COPY_DEST"; then
+        rm -f "$COPY_DEST"
+        return 1
+    fi
 }
 
 # Muestra el resultado de la última llamada a copy_unique
@@ -124,8 +148,21 @@ print_copy_result() {
 # Procesar cada archivo en el directorio fuente (recursivo, todos los subniveles)
 while IFS= read -r -d '' file; do
     filename=$(basename "$file")
-    total_files=$((total_files + 1))
-    
+
+    case "$(media_type "$filename")" in
+        image) source_images=$((source_images + 1)) ;;
+        video) source_videos=$((source_videos + 1)) ;;
+        *)
+            # No soportado: no se copia, solo se cuenta para el resumen
+            ext="(sin extensión)"
+            [[ "$filename" == *.* ]] && ext=".${filename##*.}"
+            ext="${ext,,}"
+            unsupported_exts["$ext"]=$((${unsupported_exts["$ext"]:-0} + 1))
+            unsupported_files=$((unsupported_files + 1))
+            continue
+            ;;
+    esac
+
     echo -e "\n${YELLOW}📷 Procesando: $filename${NC}"
     
     # Obtener fecha de captura
@@ -142,32 +179,59 @@ while IFS= read -r -d '' file; do
         # Copiar archivo al directorio correspondiente
         if copy_unique "$file" "$date_dir"; then
             print_copy_result
-            processed_files=$((processed_files + 1))
+            case "$COPY_STATUS" in
+                identical) identical_files=$((identical_files + 1)) ;;
+                renamed)   renamed_files=$((renamed_files + 1)) ;;
+                *)         copied_files=$((copied_files + 1)) ;;
+            esac
         else
             echo -e "   ${RED}❌ Error al copiar archivo${NC}"
             failed_files=$((failed_files + 1))
         fi
     else
-        echo -e "   ${RED}❌ No se pudo extraer fecha de captura${NC}"
+        echo -e "   ${YELLOW}⚠️  No se pudo extraer fecha de captura${NC}"
         # Copiar a carpeta "unknown" para archivos sin fecha
         unknown_dir="$DEST_DIR/unknown"
         mkdir -p "$unknown_dir"
         if copy_unique "$file" "$unknown_dir"; then
             print_copy_result
+            undated_files=$((undated_files + 1))
         else
             echo -e "   ${RED}❌ Error al copiar archivo${NC}"
+            failed_files=$((failed_files + 1))
         fi
-        failed_files=$((failed_files + 1))
     fi
-done < <(find "$SOURCE_DIR" -type f \( \
-    -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.heic" -o -iname "*.tiff" -o -iname "*.tif" \
-    -o -iname "*.mov" -o -iname "*.mp4" -o -iname "*.m4v" -o -iname "*.3gp" -o -iname "*.avi" \
-    -o -iname "*.mkv" -o -iname "*.webm" -o -iname "*.wmv" -o -iname "*.mpg" \
-    \) -print0)
+done < <(find "$SOURCE_DIR" -type f -print0)
+
+# Contar lo que hay en el destino (incluye ejecuciones anteriores)
+dest_images=0
+dest_videos=0
+while IFS= read -r -d '' file; do
+    case "$(media_type "$file")" in
+        image) dest_images=$((dest_images + 1)) ;;
+        video) dest_videos=$((dest_videos + 1)) ;;
+    esac
+done < <(find "$DEST_DIR" -type f -print0)
+
+# Detalle de extensiones no soportadas: "  (.aae: 10, .gif: 2)"
+unsupported_detail=""
+if [ "$unsupported_files" -gt 0 ]; then
+    while IFS= read -r ext; do
+        unsupported_detail+="${unsupported_detail:+, }$ext: ${unsupported_exts["$ext"]}"
+    done < <(printf '%s\n' "${!unsupported_exts[@]}" | sort)
+    unsupported_detail="  ($unsupported_detail)"
+fi
 
 echo -e "\n=================================================="
-echo -e "${BLUE}📊 Resumen de procesamiento:${NC}"
-echo -e "${GREEN}✅ Archivos procesados exitosamente: $processed_files${NC}"
-echo -e "${RED}❌ Archivos con errores: $failed_files${NC}"
-echo -e "${BLUE}📁 Archivos organizados en: $DEST_DIR${NC}"
+echo -e "${BLUE}📊 Resumen de procesamiento${NC}"
+echo -e "${BLUE}📁 Origen: $SOURCE_DIR${NC}"
+echo "   $((source_images + source_videos)) archivos ($source_images imágenes, $source_videos vídeos)"
+echo -e "   ${GREEN}✅ Copiados:                $copied_files${NC}"
+echo -e "   ${GREEN}✅ Renombrados con sufijo:  $renamed_files${NC}"
+echo -e "   ${BLUE}⏭️  Idénticos omitidos:      $identical_files${NC}"
+echo -e "   ${YELLOW}📁 Sin fecha ('unknown'):   $undated_files${NC}"
+echo -e "   ${RED}❌ Errores de copia:        $failed_files${NC}"
+echo -e "   ${YELLOW}⚠️  No soportados, sin copiar: $unsupported_files$unsupported_detail${NC}"
+echo -e "${BLUE}📁 Destino: $DEST_DIR${NC}"
+echo "   $((dest_images + dest_videos)) archivos ($dest_images imágenes, $dest_videos vídeos), incluidas ejecuciones anteriores"
 echo -e "${GREEN}🎉 ¡Proceso completado!${NC}"
